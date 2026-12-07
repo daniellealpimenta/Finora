@@ -15,7 +15,7 @@ import { MobileNav } from "@/components/shell/mobile-nav";
 import { CommandPalette } from "@/components/shell/palette";
 import { openPalette } from "@/components/shell/palette-store";
 import { UpdateBanner } from "@/components/update-banner";
-import { api, setToken, type Me } from "@/lib/api";
+import { api, setSessionExpiredHandler, setToken, type Me } from "@/lib/api";
 import { FULL, gsap, motion, useGSAP } from "@/lib/motion";
 
 /**
@@ -31,9 +31,12 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const shell = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    // Token vencido em qualquer chamada: volta para o login em vez de mostrar o erro
+    setSessionExpiredHandler(() => router.replace("/login"));
     api<Me>("/auth/me")
       .then(setMe)
       .catch(() => router.replace("/login"));
+    return () => setSessionExpiredHandler(null);
   }, [router]);
 
   const logout = useCallback(() => {

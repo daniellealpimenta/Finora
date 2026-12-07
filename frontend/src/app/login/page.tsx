@@ -9,7 +9,7 @@ import { Guilloche } from "@/components/guilloche";
 import { Pila, type PilaMood } from "@/components/pila";
 import { Button, ErrorNote, cx, inputClass, tone } from "@/components/ui";
 import { VaultOpening } from "@/components/vault";
-import { ApiError, api, login, type SetupStatus } from "@/lib/api";
+import { ApiError, api, login, takeSessionExpired, type SetupStatus } from "@/lib/api";
 import { usePageEnter } from "@/lib/motion";
 import { playSound } from "@/lib/sound";
 
@@ -36,6 +36,7 @@ export default function LoginPage() {
 
   // Primeira abertura (nenhum usuário no banco): vai para o onboarding
   useEffect(() => {
+    if (takeSessionExpired()) setError("Sua sessão expirou. Entre de novo para continuar.");
     setImportedFrom(new URLSearchParams(window.location.search).get("importado"));
     api<SetupStatus>("/setup")
       .then((s) => s.needs_user && router.replace("/bem-vindo"))

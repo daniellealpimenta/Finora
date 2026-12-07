@@ -14,11 +14,14 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
 
 DbSession = Annotated[Session, Depends(get_db)]
 
+# O frontend reconhece este texto e volta para o login (frontend/src/lib/api.ts)
+SESSION_EXPIRED = "Sessão expirada. Entre de novo."
+
 
 def get_current_user(db: DbSession, token: Annotated[str, Depends(oauth2_scheme)]) -> User:
     unauthorized = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Credenciais inválidas",
+        detail=SESSION_EXPIRED,
         headers={"WWW-Authenticate": "Bearer"},
     )
     # Celular pareado: token de aparelho (ver app/services/devices.py)

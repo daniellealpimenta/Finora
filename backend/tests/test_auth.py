@@ -109,3 +109,26 @@ def test_last_login_remembers_who_entered(client, db):
     db.query(User).update({User.username: "outro"})
     db.commit()
     assert client.get("/auth/last-login").json() == {"login": None}
+
+
+def test_expired_token_says_session_expired(client, auth_headers):
+    """O frontend reconhece este texto e volta para o login (frontend/src/lib/api.ts)."""
+    from datetime import UTC, datetime, timedelta
+
+    import jwt
+
+    from app.api.deps import SESSION_EXPIRED
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    token = auth_headers["Authorization"].removeprefix("Bearer ")
+    claims = jwt.decode(token, options={"verify_signature": False})
+    claims["exp"] = int((datetime.now(UTC) - timedelta(minutes=1)).timestamp())
+    expired = jwt.encode(claims, settings.jwt_secret, algorithm=settings.jwt_algorithm)
+
+    r = client.get("/auth/me", headers={"Authorization": f"Bearer {expired}"})
+    assert r.status_code == 401
+    assert r.json()["detail"] == SESSION_EXPIRED
+    # Senha errada continua com a mensagem própria (não manda para o login)
+    r = client.post("/auth/login", json={"email": "dono@exemplo.com", "password": "errada-123456"})
+    assert r.status_code == 401 and r.json()["detail"] != SESSION_EXPIRED

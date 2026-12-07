@@ -20,6 +20,40 @@ export function setToken(token: string | null) {
   }
 }
 
+// Mesmo texto de backend/app/api/deps.py: token vencido ou inválido (não é senha errada)
+const SESSION_EXPIRED = "Sessão expirada. Entre de novo.";
+const EXPIRED_KEY = "mf_session_expired";
+
+let onExpired: (() => void) | null = null;
+
+/** A casca do app registra como ir para o login (pelo router, que funciona também no .exe). */
+export function setSessionExpiredHandler(handler: (() => void) | null) {
+  onExpired = handler;
+}
+
+/** Sessão vencida: some o token e volta para o login, que avisa o motivo. */
+function expireSession() {
+  setToken(null);
+  try {
+    sessionStorage.setItem(EXPIRED_KEY, "1");
+  } catch {
+    /* sem storage: só não mostra o aviso */
+  }
+  if (onExpired) onExpired();
+  else window.location.assign("/login");
+}
+
+/** Lê (e apaga) o aviso de sessão vencida, para a tela de login mostrar uma vez. */
+export function takeSessionExpired(): boolean {
+  try {
+    const expired = sessionStorage.getItem(EXPIRED_KEY) === "1";
+    sessionStorage.removeItem(EXPIRED_KEY);
+    return expired;
+  } catch {
+    return false;
+  }
+}
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -40,6 +74,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
     const detail = typeof body.detail === "string" ? body.detail : res.statusText;
+    if (res.status === 401 && detail === SESSION_EXPIRED && token) expireSession();
     throw new ApiError(res.status, detail);
   }
   if (res.status === 204) return undefined as T;
@@ -446,7 +481,9 @@ export async function streamChat(
   });
   if (!res.ok || !res.body) {
     const body = await res.json().catch(() => ({}));
-    throw new ApiError(res.status, typeof body.detail === "string" ? body.detail : res.statusText);
+    const detail = typeof body.detail === "string" ? body.detail : res.statusText;
+    if (res.status === 401 && detail === SESSION_EXPIRED && token) expireSession();
+    throw new ApiError(res.status, detail);
   }
   const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = "";
