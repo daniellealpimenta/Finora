@@ -421,3 +421,49 @@ class EmailLog(TimestampMixin, Base):
     subject: Mapped[str | None] = mapped_column(String(300))
     status: Mapped[str] = mapped_column(String(16))
     error: Mapped[str | None] = mapped_column(String(500))
+
+
+class Plan(TimestampMixin, Base):
+    """Um planejamento: parte de um valor (o saldo em conta, o livre sem as faturas ou um valor
+    escolhido) e tira os débitos e soma os créditos lançados nele (services/plans.py)."""
+
+    __tablename__ = "plans"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(100))
+    # "balance" saldo em conta, "free" livre (saldo − faturas a pagar), "custom" valor escolhido
+    base_mode: Mapped[str] = mapped_column(String(16), default="balance")
+    base_amount: Mapped[Decimal | None] = mapped_column(Money)
+    # Até quando o plano vale: divide a sobra por dia
+    target_date: Mapped[date | None] = mapped_column(Date)
+    # Quanto quer que sobre no fim (reserva do plano)
+    keep_amount: Mapped[Decimal] = mapped_column(Money, default=Decimal("0"), server_default="0")
+    notes: Mapped[str | None] = mapped_column(String(1000))
+
+    items: Mapped[list["PlanItem"]] = relationship(
+        back_populates="plan",
+        cascade="all, delete-orphan",
+        order_by="(PlanItem.position, PlanItem.id)",
+    )
+
+
+class PlanItem(TimestampMixin, Base):
+    """Um débito ("out") ou crédito ("in") lançado num planejamento."""
+
+    __tablename__ = "plan_items"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    plan_id: Mapped[int] = mapped_column(ForeignKey("plans.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(8), default="out")
+    name: Mapped[str] = mapped_column(String(120))
+    description: Mapped[str | None] = mapped_column(String(1000))
+    amount: Mapped[Decimal] = mapped_column(Money)
+    due_date: Mapped[date | None] = mapped_column(Date)
+    category_id: Mapped[int | None] = mapped_column(
+        ForeignKey("categories.id", ondelete="SET NULL")
+    )
+    # Já saiu (ou entrou) da conta
+    done: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    position: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+
+    plan: Mapped[Plan] = relationship(back_populates="items")

@@ -153,6 +153,7 @@ escuro, o que permite usá-la também como texto (palavras marcadas na frase-res
 | Transações | `--cat-home` |
 | Orçamentos | `--cat-move` |
 | Cofrinhos | `--cat-care` (rosa, a cor do Pila) |
+| Planejamento | `--cat-food` |
 | Contas | `--cat-fun` |
 | Desejos | `--cat-shop` |
 | Assistente | `--cat-fin` (no celular, botão no topo) |

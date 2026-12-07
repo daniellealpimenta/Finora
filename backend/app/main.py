@@ -25,6 +25,7 @@ from app.api.routes import (
     needs,
     notifications,
     panel,
+    plans,
     pluggy,
     profile,
     savings,
@@ -136,6 +137,7 @@ def create_app() -> FastAPI:
     app.include_router(savings.router)
     app.include_router(cards.router)
     app.include_router(wishlist.router)
+    app.include_router(plans.router)
     app.include_router(assistant.router)
     app.include_router(profile.router)
     app.include_router(notifications.router)
