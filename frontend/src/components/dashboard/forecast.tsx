@@ -1,6 +1,6 @@
 "use client";
 
-import { CalendarClock, SlidersHorizontal } from "lucide-react";
+import { CalendarClock, Check, ChevronDown, SlidersHorizontal } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { Dialog } from "@/components/dialog";
@@ -17,6 +17,7 @@ import {
   type Status,
 } from "@/components/ui";
 import { api } from "@/lib/api";
+import { notify } from "@/lib/signals";
 import { cycleName } from "@/lib/cycle";
 import { money, percent, shortDate } from "@/lib/format";
 import { INFO_FORECAST } from "./info";
@@ -112,7 +113,11 @@ export function ForecastCard({ data, onChanged }: { data: Forecast; onChanged: (
                 key={i.key}
                 op="+"
                 label={i.label}
-                note={`previsto, ${ago(i.expected_date)}${i.until ? `, conta até o ciclo de ${cycleName(i.until)}` : ""}`}
+                note={
+                  i.late && i.due_date
+                    ? `costuma cair por volta de ${shortDate(i.due_date)} e não apareceu: confira abaixo`
+                    : `previsto, ${ago(i.expected_date)}${i.until ? `, conta até o ciclo de ${cycleName(i.until)}` : ""}`
+                }
                 value={money(i.remaining)}
                 tone="positive"
               />
@@ -182,6 +187,7 @@ export function ForecastCard({ data, onChanged }: { data: Forecast; onChanged: (
             total
             tone={extra < 0 ? "negative" : "positive"}
           />
+          <Checklist data={f} onChanged={onChanged} />
         </div>
 
         <div className="grid content-start gap-4">
@@ -294,6 +300,162 @@ export function ForecastCard({ data, onChanged }: { data: Forecast; onChanged: (
   );
 }
 
+type CheckItem = {
+  id: string;
+  group: "Entradas" | "Contas fixas" | "Parcelas";
+  name: string;
+  amount: number;
+  /** done: já caiu/pago; late: passou do dia e não apareceu; pending: ainda vem */
+  state: "done" | "late" | "pending";
+  note: string;
+  /** Marcado à mão: dá para desfazer */
+  marked: boolean;
+};
+
+/** O que a previsão achou que já caiu e o que ainda falta, com o botão para corrigir à mão. */
+function Checklist({ data: f, onChanged }: { data: Forecast; onChanged: () => void }) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const items: CheckItem[] = [
+    ...f.incomes
+      .filter((i) => i.counted)
+      .map((i): CheckItem => {
+        const done = Number(i.remaining) === 0;
+        return {
+          id: `income:${i.key}`,
+          group: "Entradas",
+          name: i.label,
+          amount: Number(done && Number(i.received) > 0 ? i.received : i.expected),
+          state: done ? "done" : i.late ? "late" : "pending",
+          note: i.marked
+            ? "marcada como recebida"
+            : done && i.received_on
+              ? `caiu em ${shortDate(i.received_on)}`
+              : i.late && i.due_date
+                ? `costuma cair por volta de ${shortDate(i.due_date)}`
+                : ago(i.expected_date),
+          marked: i.marked,
+        };
+      }),
+    ...f.fixed_paid.map(
+      (x): CheckItem => ({
+        id: `fixed:${x.key}`,
+        group: "Contas fixas",
+        name: short(x.name),
+        amount: Number(x.paid),
+        state: "done",
+        note: x.marked ? "marcada como paga" : x.paid_on ? `paga em ${shortDate(x.paid_on)}` : "paga",
+        marked: x.marked,
+      }),
+    ),
+    ...f.fixed.map(
+      (x): CheckItem => ({
+        id: `fixed:${x.key}`,
+        group: "Contas fixas",
+        name: short(x.name),
+        amount: Number(x.amount),
+        state: x.late ? "late" : "pending",
+        note: x.due_date ? `${x.late ? "costuma cair" : "vence"} por volta de ${shortDate(x.due_date)}` : "",
+        marked: false,
+      }),
+    ),
+    ...f.installments.map(
+      (x): CheckItem => ({
+        id: `installment:${x.key}`,
+        group: "Parcelas",
+        name: short(x.name),
+        amount: Number(x.amount),
+        state: "pending",
+        note: "ainda não entrou na fatura",
+        marked: false,
+      }),
+    ),
+  ];
+  if (items.length === 0) return null;
+  const late = items.filter((i) => i.state === "late").length;
+
+  async function mark(item: CheckItem, done: boolean) {
+    setBusy(item.id);
+    try {
+      await api("/planning/mark", { method: "POST", body: JSON.stringify({ item: item.id, done }) });
+      notify(done ? `${item.name}: marcado neste ciclo.` : `${item.name}: volta a contar na previsão.`);
+      onChanged();
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e), "bad");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <details className="group mt-2 rounded-control bg-surface-2 px-3 py-2" open={late > 0 || undefined}>
+      <summary className="flex min-h-9 cursor-pointer list-none items-center justify-between gap-2 text-sm font-medium">
+        <span>
+          Conferir o que já caiu
+          {late > 0 && (
+            <span className="ml-2 text-xs font-normal text-warning">
+              {late === 1 ? "1 item passou do dia" : `${late} itens passaram do dia`}
+            </span>
+          )}
+        </span>
+        <ChevronDown aria-hidden className="size-4 text-muted transition-transform group-open:rotate-180" />
+      </summary>
+      <p className="pb-2 text-xs leading-relaxed text-muted">
+        O que já caiu ou já foi pago está no &quot;livre agora&quot; e não entra de novo na conta. Se algo caiu com
+        outro nome, marque aqui.
+      </p>
+      {(["Entradas", "Contas fixas", "Parcelas"] as const).map((group) => {
+        const list = items.filter((i) => i.group === group);
+        if (list.length === 0) return null;
+        return (
+          <div key={group} className="grid gap-0.5 pb-2">
+            <p className="label pt-1">{group}</p>
+            <ul className="grid divide-y divide-border">
+              {list.map((item) => (
+                <li key={item.id} className="flex items-center gap-2.5 py-1.5 text-sm">
+                  <span
+                    aria-hidden
+                    className={cx(
+                      "grid size-5 shrink-0 place-items-center rounded-full",
+                      item.state === "done" ? "bg-positive text-surface" : "border border-border",
+                      item.state === "late" && "border-warning",
+                    )}
+                  >
+                    {item.state === "done" && <Check className="size-3.5" strokeWidth={3} />}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className={cx("block truncate", item.state === "done" && "text-muted")}>{item.name}</span>
+                    <span className={cx("block truncate text-xs", item.state === "late" ? "text-warning" : "text-muted")}>
+                      <span className="sr-only">{item.state === "done" ? "Já foi. " : "Falta. "}</span>
+                      {item.note}
+                    </span>
+                  </span>
+                  <span className="tabular text-sm">{money(item.amount)}</span>
+                  {(item.state !== "done" || item.marked) && (
+                    <Button
+                      variant="ghost"
+                      className="min-h-8 shrink-0 px-2.5 text-xs"
+                      disabled={busy !== null}
+                      onClick={() => mark(item, item.state !== "done")}
+                    >
+                      {item.state === "done"
+                        ? "Desfazer"
+                        : item.group === "Entradas"
+                          ? "Já caiu"
+                          : item.group === "Parcelas"
+                            ? "Já entrou"
+                            : "Já paguei"}
+                    </Button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        );
+      })}
+    </details>
+  );
+}
+
 const pct = (rate: number) => String(Math.round(rate * 1000) / 10).replace(".", ",");
 const num = (raw: string) => Number(raw.replace(/\./g, "").replace(",", ".").trim() || "0");
 
@@ -306,6 +468,15 @@ function PlanningDialog({ forecast, onClose, onSaved }: { forecast: Forecast; on
   const [tithe, setTithe] = useState(pct(forecast.tithe.rate));
   const [rules, setRules] = useState(() =>
     Object.fromEntries(forecast.incomes.map((i) => [i.key, { until: i.until ?? "", ignore: i.ignored }])),
+  );
+  // Todas as contas fixas achadas: as que faltam, as já pagas e as desligadas
+  const bills = [
+    ...forecast.fixed.map((x) => ({ ...x, off: false })),
+    ...forecast.fixed_paid.map((x) => ({ ...x, off: false })),
+    ...forecast.fixed_ignored.map((x) => ({ ...x, off: true })),
+  ].sort((a, b) => Number(b.amount) - Number(a.amount));
+  const [billsOff, setBillsOff] = useState<Record<string, boolean>>(() =>
+    Object.fromEntries(bills.map((b) => [b.key, b.off])),
   );
   const [error, setError] = useState<string | null>(null);
   const income = Number(forecast.cycle_income);
@@ -330,6 +501,8 @@ function PlanningDialog({ forecast, onClose, onSaved }: { forecast: Forecast; on
               const current = await api<Planning>("/planning");
               const incomes = { ...current.incomes };
               for (const [key, r] of Object.entries(rules)) incomes[key] = { until: r.until || null, ignore: r.ignore };
+              const fixed = { ...(current.fixed ?? {}) };
+              for (const [key, off] of Object.entries(billsOff)) fixed[key] = { ignore: off };
               await api("/planning", {
                 method: "PUT",
                 body: JSON.stringify({
@@ -338,6 +511,7 @@ function PlanningDialog({ forecast, onClose, onSaved }: { forecast: Forecast; on
                   savings_rate: savingsRate,
                   savings_goal: mode === "amount" ? savingsGoal : Number(current.savings_goal ?? 0),
                   incomes,
+                  fixed,
                 }),
               });
               close(() => {
@@ -450,6 +624,30 @@ function PlanningDialog({ forecast, onClose, onSaved }: { forecast: Forecast; on
                   </div>
                 );
               })}
+            </fieldset>
+          )}
+          {bills.length > 0 && (
+            <fieldset className="grid gap-2">
+              <legend className="mb-1 text-sm font-semibold">Contas fixas encontradas no seu histórico</legend>
+              <p className="text-xs text-muted">Desmarque a conta que acabou ou foi cancelada: ela para de sair da previsão.</p>
+              <ul className="grid divide-y divide-border rounded-control border border-border px-3">
+                {bills.map((b) => (
+                  <li key={b.key}>
+                    <label className="flex min-h-11 items-center gap-2.5 text-sm">
+                      <input
+                        type="checkbox"
+                        className="size-4 shrink-0 accent-[var(--accent)]"
+                        checked={!billsOff[b.key]}
+                        onChange={() => setBillsOff({ ...billsOff, [b.key]: !billsOff[b.key] })}
+                      />
+                      <span className={cx("min-w-0 flex-1 truncate", billsOff[b.key] && "text-muted line-through")}>
+                        {short(b.name)}
+                      </span>
+                      <span className="text-muted tabular">~{money(b.amount)}</span>
+                    </label>
+                  </li>
+                ))}
+              </ul>
             </fieldset>
           )}
           {error && <ErrorNote>{error}</ErrorNote>}

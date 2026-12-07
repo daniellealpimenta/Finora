@@ -107,7 +107,15 @@ export type Forecast = {
     expected: number;
     received: number;
     remaining: number;
+    /** Quando caiu a vez deste ciclo (pode ser no fim do ciclo anterior) */
+    received_on: string | null;
+    /** Dia de costume dentro do ciclo, mesmo já passado */
+    due_date: string | null;
     expected_date: string | null;
+    /** Passou do dia de costume e não apareceu */
+    late: boolean;
+    /** Marcada à mão como recebida neste ciclo */
+    marked: boolean;
     until: string | null;
     ignored: boolean;
     counted: boolean;
@@ -126,10 +134,21 @@ export type Forecast = {
     /** Quanto foi guardado nos 3 últimos ciclos fechados (referência) */
     history_rate: number | null;
   };
-  fixed: { name: string; amount: number; expected_date: string | null }[];
+  fixed: {
+    key: string;
+    name: string;
+    amount: number;
+    due_date: string | null;
+    expected_date: string | null;
+    late: boolean;
+  }[];
   fixed_left: number;
+  /** Contas fixas deste ciclo já pagas: achadas nos lançamentos ou marcadas à mão (`marked`) */
+  fixed_paid: { key: string; name: string; amount: number; paid: number; paid_on: string | null; marked: boolean }[];
+  /** Contas fixas desligadas no Ajustar (acabaram ou foram canceladas) */
+  fixed_ignored: { key: string; name: string; amount: number }[];
   /** Parcelas que ainda vão entrar na fatura deste ciclo */
-  installments: { name: string; amount: number }[];
+  installments: { key: string; name: string; amount: number }[];
   installments_left: number;
   daily_typical: number;
   variable_left: number;
@@ -164,4 +183,5 @@ export type Planning = {
   savings_rate: number;
   savings_goal: number;
   incomes: Record<string, { until: string | null; ignore: boolean }>;
+  fixed?: Record<string, { ignore: boolean }>;
 };

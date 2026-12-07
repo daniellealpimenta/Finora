@@ -161,3 +161,99 @@ def test_old_amount_goal_is_kept(db):
     forecast.save_planning(db, {"tithe_rate": 0, "savings_goal": 700, "incomes": {}})
     s = forecast.forecast(db, TODAY)["savings"]
     assert (s["mode"], s["goal"]) == ("amount", Decimal("700.00"))
+
+
+def _boundary_setup(db):
+    """Ciclo do dia 11 ao dia 10. Salário e aluguel caem por volta do dia 12, mas em outubro
+    os dois saíram no dia 9 e 10: ainda no ciclo de setembro."""
+    from app.services import cycles
+
+    ensure_categories(db)
+    cycles.save_start_day(db, 11)
+    cat = {c.key: c.id for c in db.scalars(select(Category))}
+    checking = Account(name="Conta", type=AccountType.CHECKING, balance=Decimal("5000"))
+    db.add(checking)
+    db.flush()
+    rows = []
+    for month in (7, 8, 9):
+        rows += [(date(2026, month, 12), "3000", "salary", "FOLHA")]
+        rows += [(date(2026, month, 12), "-1000", "housing", "ALUGUEL")]
+    rows += [(date(2026, 10, 9), "3000", "salary", "FOLHA")]
+    rows += [(date(2026, 10, 10), "-1000", "housing", "ALUGUEL")]
+    for n, (d, amount, key, desc) in enumerate(rows):
+        db.add(
+            Transaction(
+                account_id=checking.id,
+                external_id=f"b{n}",
+                source=TransactionSource.MANUAL,
+                date=d,
+                amount=Decimal(amount),
+                description=desc,
+                category_id=cat[key],
+            )
+        )
+    db.commit()
+
+
+def test_income_and_bill_paid_just_before_the_cycle_are_not_counted_again(db):
+    """O salário que caiu adiantado já está no livre agora: somar de novo seria contar duas
+    vezes. O aluguel pago antes do ciclo também não sai de novo."""
+    _boundary_setup(db)
+    forecast.save_planning(db, {"tithe_rate": 0, "savings_mode": "amount", "savings_goal": 0})
+
+    f = forecast.forecast(db, date(2026, 10, 20))
+
+    assert f["cycle"]["key"] == "2026-10"
+    salary = next(i for i in f["incomes"] if i["key"] == "salary")
+    assert salary["remaining"] == 0
+    assert salary["received_on"] == date(2026, 10, 9)
+    assert f["income_left"] == 0
+    assert f["fixed"] == []
+    assert [x["name"] for x in f["fixed_paid"]] == ["ALUGUEL"]
+    assert f["fixed_paid"][0]["paid_on"] == date(2026, 10, 10)
+
+
+def test_next_cycle_still_expects_its_own_salary_and_bill(db):
+    """No ciclo seguinte, o lançamento do dia 9/10 não serve: está a mais de 15 dias."""
+    _boundary_setup(db)
+    forecast.save_planning(db, {"tithe_rate": 0, "savings_mode": "amount", "savings_goal": 0})
+
+    f = forecast.forecast(db, date(2026, 11, 11))
+
+    salary = next(i for i in f["incomes"] if i["key"] == "salary")
+    assert salary["remaining"] == Decimal("3000.00")
+    assert salary["expected_date"] == date(2026, 11, 12)
+    assert [x["name"] for x in f["fixed"]] == ["ALUGUEL"]
+
+
+def test_marking_by_hand_and_turning_a_bill_off(db):
+    _setup(db)
+    forecast.save_planning(db, {"tithe_rate": 0, "savings_mode": "amount", "savings_goal": 0})
+    early = date(2026, 10, 2)
+    db.execute(delete(Transaction).where(Transaction.date >= date(2026, 10, 1)))
+    db.commit()
+
+    forecast.mark_done(db, "2026-10", "income:salary", True)
+    forecast.mark_done(db, "2026-10", "fixed:netflix", True)
+    f = forecast.forecast(db, early)
+    salary = next(i for i in f["incomes"] if i["key"] == "salary")
+    assert salary["remaining"] == 0 and salary["marked"] is True
+    assert "NETFLIX" not in {x["name"] for x in f["fixed"]}
+    assert next(x for x in f["fixed_paid"] if x["name"] == "NETFLIX")["marked"] is True
+
+    # Desmarcar volta a contar; desligar a conta tira ela da previsão de vez
+    forecast.mark_done(db, "2026-10", "fixed:netflix", False)
+    forecast.save_planning(db, {**forecast.get_planning(db), "fixed": {"igreja": {"ignore": True}}})
+    f = forecast.forecast(db, early)
+    assert {x["name"] for x in f["fixed"]} == {"NETFLIX"}
+    assert [x["name"] for x in f["fixed_ignored"]] == ["IGREJA"]
+
+
+def test_saving_the_adjust_dialog_keeps_the_marks(client, auth_headers, db):
+    _setup(db)
+    forecast.mark_done(db, "2026-10", "fixed:netflix", True)
+    r = client.put("/planning", json={"tithe_rate": 0.1, "incomes": {}}, headers=auth_headers)
+    assert r.status_code == 200
+    planning = forecast.get_planning(db)
+    assert planning["done"] == {"2026-10": ["fixed:netflix"]}
+    assert planning["tithe_rate"] == 0.1

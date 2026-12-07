@@ -56,6 +56,13 @@ def _shift(year: int, month: int, n: int) -> tuple[int, int]:
     return total // 12, total % 12 + 1
 
 
+def nearest_day(d: date, day: int) -> date:
+    """A data com esse dia do mês mais perto de `d` (no mês dele, no anterior ou no seguinte):
+    a "vez" a que um lançamento mensal pertence, mesmo caindo uns dias antes ou depois."""
+    candidates = [clamp_day(*_shift(d.year, d.month, n), day) for n in (-1, 0, 1)]
+    return min(candidates, key=lambda c: abs((c - d).days))
+
+
 def shift_key(key: str, n: int) -> str:
     year, month = _shift(*(int(p) for p in key.split("-")), n)
     return f"{year:04d}-{month:02d}"

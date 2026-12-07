@@ -55,6 +55,11 @@ class IncomeRule(BaseModel):
     ignore: bool = False
 
 
+class FixedRule(BaseModel):
+    # A conta acabou ou foi cancelada: não conta mais na previsão
+    ignore: bool = False
+
+
 class PlanningIn(BaseModel):
     tithe_rate: float = Field(default=0, ge=0, le=1)
     # Meta de guardar por ciclo: % do que entra ("rate") ou valor fixo em R$ ("amount")
@@ -62,6 +67,13 @@ class PlanningIn(BaseModel):
     savings_rate: float = Field(default=forecast.DEFAULT_SAVINGS_RATE, ge=0, le=1)
     savings_goal: Decimal = Field(default=Decimal("0"), ge=0)
     incomes: dict[str, IncomeRule] = Field(default_factory=dict)
+    fixed: dict[str, FixedRule] = Field(default_factory=dict)
+
+
+class MarkIn(BaseModel):
+    # "income:<chave>", "fixed:<chave>" ou "installment:<chave>" (as chaves da previsão)
+    item: str = Field(pattern=r"^(income|fixed|installment):.{1,200}$")
+    done: bool
 
 
 @router.get("/planning")
@@ -72,9 +84,18 @@ def get_planning(_: CurrentUser, db: DbSession) -> dict:
 
 @router.put("/planning")
 def put_planning(body: PlanningIn, _: CurrentUser, db: DbSession) -> dict:
-    value = body.model_dump(mode="json")
-    value["savings_goal"] = float(body.savings_goal)
+    # Só troca o que veio: as marcações do ciclo ("done") e campos omitidos continuam
+    value = {**forecast.get_planning(db), **body.model_dump(mode="json", exclude_unset=True)}
+    value["savings_goal"] = float(value.get("savings_goal") or 0)
     return plain(forecast.save_planning(db, value))
+
+
+@router.post("/planning/mark")
+def mark_planning_item(body: MarkIn, _: CurrentUser, db: DbSession) -> dict:
+    """Marca à mão que uma entrada já caiu ou que uma conta já foi paga no ciclo atual."""
+    key = analytics.current_cycle(db, date.today())["key"]
+    forecast.mark_done(db, key, body.item, body.done)
+    return cycle_forecast(_, db)
 
 
 @router.get("/dashboard/summary")

@@ -22,6 +22,11 @@ gastar. O dinheiro da meta pode ir para o cofrinho ou ficar na conta; os dois co
 - Parcelas: compras parceladas em andamento cuja parcela ainda não entrou na fatura do ciclo.
 - Contas fixas: recorrentes (analytics.recurring) que ainda não apareceram no ciclo. Doações
   recorrentes contam aqui quando o dízimo está desligado (com dízimo, ele já as cobre).
+- "Já caiu" e "já foi pago" olham a data, não só o ciclo: cada entrada e conta fixa tem um dia
+  do mês em que costuma cair, e o lançamento desta vez é o que cai até 15 dias dele, mesmo que
+  tenha sido no ciclo anterior (salário adiantado, conta paga antes). Esse dinheiro já está no
+  "livre agora"; contar de novo somaria o salário duas vezes. O usuário também pode marcar à mão
+  que uma entrada já caiu, que uma conta já foi paga neste ciclo ou que uma conta acabou.
 - Até a próxima entrada: o que está livre agora menos as contas fixas que vencem antes dela.
   O salário do fim do mês não ajuda a pagar o que vence antes dele.
 - Dia a dia: gasto médio por dia dos 3 ciclos anteriores que têm lançamentos, sem contas fixas,
@@ -53,10 +58,17 @@ DEFAULT_PLANNING: dict = {
     "savings_rate": DEFAULT_SAVINGS_RATE,
     "savings_goal": 0.0,
     "incomes": {},
+    # Contas fixas: {chave: {"ignore": True}} = não conta mais (cancelada, acabou)
+    "fixed": {},
+    # Marcado à mão neste ciclo: {"2026-11": ["income:salary", "fixed:netflix", ...]}
+    "done": {},
 }
 MIN_RECURRING_INCOME = Decimal("50")
 # Uma entrada que se repete pode variar até 15% em torno da mediana
 INCOME_TOLERANCE = Decimal("0.15")
+# Lançamento a até 15 dias do dia de costume é a vez deste ciclo (meio mês: nunca pega a do
+# mês anterior nem a do seguinte)
+MATCH_DAYS = 15
 _CENTS = Decimal("0.01")
 
 
@@ -85,15 +97,40 @@ def _median_day(dates: list[date]) -> int | None:
     return round(statistics.median(d.day for d in dates)) if dates else None
 
 
-def _expected_date(day: int | None, start: date, end: date, today: date) -> date | None:
-    """Próxima data com esse dia do mês dentro do ciclo, de hoje em diante."""
+def _occurrence(day: int | None, start: date, end: date) -> date | None:
+    """A data com esse dia do mês dentro do ciclo, mesmo que já tenha passado."""
     if day is None:
         return None
     for month_start in (start.replace(day=1), (end - ONE_DAY).replace(day=1)):
         candidate = cycle_service.clamp_day(month_start.year, month_start.month, day)
-        if start <= candidate < end and candidate >= today:
+        if start <= candidate < end:
             return candidate
     return None
+
+
+def _this_time(rows: list[analytics.Row], due: date | None, today: date) -> list[analytics.Row]:
+    """Lançamentos que são a vez deste ciclo: até MATCH_DAYS do dia de costume, já acontecidos."""
+    if due is None:
+        return []
+    return [r for r in rows if r.posted <= today and abs((r.posted - due).days) <= MATCH_DAYS]
+
+
+def done_ids(planning: dict, key: str) -> set[str]:
+    return set((planning.get("done") or {}).get(key) or [])
+
+
+def mark_done(db: Session, key: str, item: str, done: bool) -> dict:
+    """Marca (ou desmarca) à mão que uma entrada já caiu ou uma conta já foi paga no ciclo
+    `key`. Guarda só este ciclo e o anterior."""
+    planning = get_planning(db)
+    marks = {k: v for k, v in (planning.get("done") or {}).items() if k >= shift_key(key, -1)}
+    items = set(marks.get(key) or [])
+    if done:
+        items.add(item)
+    else:
+        items.discard(item)
+    marks[key] = sorted(items)
+    return save_planning(db, {**planning, "done": marks})
 
 
 def _income_groups(rows: list[analytics.Row]) -> dict[str, list[analytics.Row]]:
@@ -129,12 +166,16 @@ def forecast(db: Session, today: date) -> dict:
     last3 = {shift_key(key, -i) for i in (1, 2, 3)}
 
     # --- entradas previstas --------------------------------------------------------------
-    current_groups = _income_groups(current)
+    marked = done_ids(planning, key)
+    recent_groups = _income_groups(history + current)
     incomes = []
     for group, rows in _income_groups(history).items():
+        # Cada lançamento conta na vez dele (o dia de costume mais próximo), não no ciclo em
+        # que caiu: o salário adiantado não vira dois salários num ciclo e nenhum no outro
+        day = _median_day([r.posted for r in rows])
         per_cycle: dict[str, Decimal] = defaultdict(lambda: ZERO)
         for r in rows:
-            per_cycle[r.cycle] += r.amount
+            per_cycle[cyc.key_of(cycle_service.nearest_day(r.posted, day))] += r.amount
         if group == "salary":
             values = [v for k, v in per_cycle.items() if k in last3]
             if not values:
@@ -145,10 +186,15 @@ def forecast(db: Session, today: date) -> dict:
             if len(values) < 3 or any(abs(v - median) > median * INCOME_TOLERANCE for v in values):
                 continue
         expected = statistics.median(values).quantize(_CENTS)
-        received = sum((r.amount for r in current_groups.get(group, [])), ZERO)
+        due = _occurrence(day, start, end)
+        # A vez deste ciclo, mesmo que tenha caído no fim do anterior (já está no livre agora)
+        arrived = _this_time(recent_groups.get(group, []), due, today)
+        received = sum((r.amount for r in arrived), ZERO)
+        manual = f"income:{group}" in marked
         override = overrides.get(group) or {}
         until = override.get("until")
         counted = not override.get("ignore") and (until is None or key <= until)
+        pending = counted and not manual and received < expected * (1 - INCOME_TOLERANCE)
         last = max(rows, key=lambda r: r.posted)
         incomes.append(
             {
@@ -156,10 +202,13 @@ def forecast(db: Session, today: date) -> dict:
                 "label": "Salário" if group == "salary" else last.label,
                 "expected": expected,
                 "received": received,
-                "remaining": max(expected - received, ZERO) if counted else ZERO,
-                "expected_date": _expected_date(
-                    _median_day([r.posted for r in rows]), start, end, today
-                ),
+                "received_on": max((r.posted for r in arrived), default=None),
+                "remaining": max(expected - received, ZERO) if pending else ZERO,
+                "due_date": due,
+                "expected_date": due if due and due >= today else None,
+                # Passou do dia de costume e não apareceu: atrasada ou caiu com outro nome
+                "late": pending and due is not None and due < today,
+                "marked": manual,
                 "until": until,
                 "ignored": bool(override.get("ignore")),
                 "counted": counted,
@@ -189,17 +238,45 @@ def forecast(db: Session, today: date) -> dict:
         if rate > 0
         else set()
     )
-    seen = {analytics._normalize(r.label) for r in current if r.kind == CategoryKind.EXPENSE}
+    fixed_rules: dict = planning.get("fixed") or {}
+    spent_by_label: dict[str, list[analytics.Row]] = defaultdict(list)
+    for r in history + current:
+        if r.kind == CategoryKind.EXPENSE and r.amount < 0:
+            spent_by_label[analytics._normalize(r.label)].append(r)
     recurring = analytics.recurring(db, today, cyc=cyc)
-    fixed = [
-        {
+    fixed, fixed_paid, fixed_ignored = [], [], []
+    for r in recurring:
+        if r["key"] in donation_keys:
+            continue
+        item = {
+            "key": r["key"],
             "name": r["name"],
             "amount": r["monthly_amount"],
-            "expected_date": _expected_date(r["last_date"].day, start, end, today),
+            "due_date": _occurrence(r["day"], start, end),
         }
-        for r in recurring
-        if r["key"] not in seen and r["key"] not in donation_keys
-    ]
+        if (fixed_rules.get(r["key"]) or {}).get("ignore"):
+            fixed_ignored.append(item)
+            continue
+        # A cobrança deste ciclo, mesmo paga antes de ele começar
+        paid = _this_time(spent_by_label.get(r["key"], []), item["due_date"], today)
+        if paid or f"fixed:{r['key']}" in marked:
+            fixed_paid.append(
+                {
+                    **item,
+                    "paid": -sum((p.amount for p in paid), ZERO) or item["amount"],
+                    "paid_on": max((p.posted for p in paid), default=None),
+                    "marked": not paid,
+                }
+            )
+            continue
+        due = item["due_date"]
+        fixed.append(
+            {
+                **item,
+                "expected_date": due if due and due >= today else None,
+                "late": due is not None and due < today,
+            }
+        )
     fixed_left = sum((f["amount"] for f in fixed), ZERO)
 
     # --- parcelas que ainda vão entrar na fatura deste ciclo ------------------------------------
@@ -208,9 +285,9 @@ def forecast(db: Session, today: date) -> dict:
 
     posted = {plain(r.label) for r in current if r.installment}
     pending_installments = [
-        {"name": i["name"], "amount": i["installment_amount"]}
+        {"key": plain(i["name"]), "name": i["name"], "amount": i["installment_amount"]}
         for i in analytics.installments(db)
-        if plain(i["name"]) not in posted
+        if plain(i["name"]) not in posted and f"installment:{plain(i['name'])}" not in marked
     ]
     installments_left = sum((i["amount"] for i in pending_installments), ZERO)
 
@@ -272,6 +349,9 @@ def forecast(db: Session, today: date) -> dict:
         },
         "fixed": fixed,
         "fixed_left": fixed_left,
+        # Contas fixas deste ciclo que já foram pagas (detectadas ou marcadas) e as desligadas
+        "fixed_paid": fixed_paid,
+        "fixed_ignored": fixed_ignored,
         "installments": pending_installments,
         "installments_left": installments_left,
         "daily_typical": daily_typical,

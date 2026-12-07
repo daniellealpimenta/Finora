@@ -192,6 +192,14 @@ def _normalize(label: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def _steady(values: list[Decimal]) -> Decimal | None:
+    """Mediana, se todos os valores ficam a até 25% dela."""
+    median = statistics.median(values)
+    if median <= 0 or any(abs(v - median) > median * Decimal("0.25") for v in values):
+        return None
+    return median
+
+
 def recurring(db: Session, today: date, lookback: int = 6, cyc: Cycles | None = None) -> list[dict]:
     """Detecta gastos que se repetem todo ciclo com valor parecido.
 
@@ -212,15 +220,21 @@ def recurring(db: Session, today: date, lookback: int = 6, cyc: Cycles | None = 
         if not key:
             continue
         seen = {r.cycle for r in rows}
-        if len(seen) < 3 or not seen & recent:
+        # Ainda ativa: a última vez é deste ciclo ou do anterior, contando a vez de cada
+        # cobrança (a paga uns dias antes da virada é a do ciclo seguinte)
+        day = round(statistics.median(r.posted.day for r in rows))
+        turns = {cyc.key_of(cycle_service.nearest_day(r.posted, day)) for r in rows}
+        if len(seen) < 3 or not (seen | turns) & recent:
             continue
         # Um valor por ciclo (soma), para tolerar duas cobranças no mesmo ciclo
         per_cycle: dict[str, Decimal] = defaultdict(lambda: ZERO)
         for r in rows:
             per_cycle[r.cycle] += -r.amount
-        values = list(per_cycle.values())
-        median = statistics.median(values)
-        if median <= 0 or any(abs(v - median) > median * Decimal("0.25") for v in values):
+        median = _steady(list(per_cycle.values()))
+        if median is None:
+            # Paga adiantada uma vez = duas no mesmo ciclo: vale o valor de cada cobrança
+            median = _steady([-r.amount for r in rows])
+        if median is None:
             continue
         last = max(rows, key=lambda r: r.posted)
         found.append(
@@ -232,6 +246,8 @@ def recurring(db: Session, today: date, lookback: int = 6, cyc: Cycles | None = 
                 "annual_amount": (median * 12).quantize(Decimal("0.01")),
                 "months_seen": len(seen),
                 "last_date": last.posted,
+                # Dia do mês em que costuma cair (mediana): acha a cobrança de cada ciclo
+                "day": day,
             }
         )
     return sorted(found, key=lambda x: x["monthly_amount"], reverse=True)
