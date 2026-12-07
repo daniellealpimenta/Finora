@@ -79,16 +79,21 @@ def check(db: Session) -> dict:
         "available": False,
         "download_url": None,
         "notes_url": None,
+        # Os dados já são de uma versão mais nova: o aviso aparece mesmo dispensado
+        "db_newer": False,
     }
     asset = ASSETS.get(sys.platform)
     if not is_desktop() or not asset:
         return out
+    from app.db import migrate
+
+    out["db_newer"] = migrate.newer_than_app()
     latest = latest_version()
     out["latest"] = latest
     if not latest or _parse(latest) <= _parse(current):
         return out
     setting = db.get(AppSetting, SETTING_KEY)
-    if setting and (setting.value or {}).get("dismissed") == latest:
+    if setting and (setting.value or {}).get("dismissed") == latest and not out["db_newer"]:
         return out
     out["available"] = True
     out["download_url"] = f"{RELEASES_URL}/download/v{latest}/{asset}"

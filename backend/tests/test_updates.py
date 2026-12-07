@@ -82,3 +82,17 @@ def test_web_mode_never_asks_github(client, auth_headers, monkeypatch):
 
 def test_requires_login(client):
     assert client.get("/updates").status_code == 401
+
+
+def test_data_from_a_newer_finora_keeps_the_notice_even_dismissed(
+    client, auth_headers, desktop, monkeypatch
+):
+    """O Finora web (código novo) atualizou o banco e o programa instalado é mais velho."""
+    from app.db import migrate
+
+    monkeypatch.setattr(migrate, "newer_than_app", lambda: True)
+    _github(monkeypatch, "v0.2.0")
+    client.post("/updates/dismiss", json={"version": "0.2.0"}, headers=auth_headers)
+
+    body = client.get("/updates", headers=auth_headers).json()
+    assert body["available"] is True and body["db_newer"] is True

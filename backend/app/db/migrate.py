@@ -59,13 +59,30 @@ def is_known(revision: str) -> bool:
     return any(rev.revision == revision for rev in script.walk_revisions())
 
 
+def newer_than_app() -> bool:
+    """O banco já foi atualizado por um Finora mais novo (o modo web com o código novo, ou outra
+    versão instalada) e esta versão não conhece a revisão dele."""
+    current = current_revision()
+    return current is not None and not is_known(current)
+
+
 def upgrade(backup: bool = True) -> None:
-    """Leva o banco até a última revisão. Antes de mexer, guarda uma cópia (`<banco>.bak`)."""
+    """Leva o banco até a última revisão. Antes de mexer, guarda uma cópia (`<banco>.bak`).
+
+    Banco de um Finora mais novo não é tocado: não dá para "subir" para uma revisão que esta
+    versão não tem, e voltar apagaria o que a mais nova guardou. O app abre assim mesmo (as
+    migrações só acrescentam) e pede para atualizar (services/updates.py)."""
     cfg = _config()
     heads = set(ScriptDirectory.from_config(cfg).get_heads())
     with engine.connect() as conn:
         current = set(MigrationContext.configure(conn).get_current_heads())
     if current == heads:
+        return
+    if newer_than_app():
+        logger.warning(
+            "Banco na revisão %s, de um Finora mais novo que este: abrindo sem migrar",
+            ", ".join(current),
+        )
         return
     database = database_path()
     if backup and current and database and database.is_file():

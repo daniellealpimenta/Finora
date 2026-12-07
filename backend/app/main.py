@@ -78,6 +78,13 @@ def _require_migrated_db() -> None:
     script = ScriptDirectory.from_config(AlembicConfig(str(_BACKEND_DIR / "alembic.ini")))
     with engine.connect() as conn:
         current = MigrationContext.configure(conn).get_current_heads()
+    known = {rev.revision for rev in script.walk_revisions()}
+    if current and not set(current) <= known:
+        # Banco de um Finora mais novo (ver app/db/migrate.upgrade): abre e pede para atualizar
+        logging.getLogger(__name__).warning(
+            "Banco na revisão %s, mais nova que este código", ", ".join(current)
+        )
+        return
     if set(current) != set(script.get_heads()):
         raise RuntimeError(
             f"Banco desatualizado (revisão {', '.join(current) or 'nenhuma'}; código espera "

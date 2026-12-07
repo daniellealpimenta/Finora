@@ -16,6 +16,8 @@ class UpdateOut(BaseModel):
     # O instalador deste sistema (.dmg ou Setup.exe) e a página com o que mudou
     download_url: str | None
     notes_url: str | None
+    # O banco foi atualizado por um Finora mais novo que este
+    db_newer: bool = False
 
 
 class DismissIn(BaseModel):

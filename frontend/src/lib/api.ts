@@ -118,6 +118,8 @@ export type UpdateInfo = {
   available: boolean;
   download_url: string | null;
   notes_url: string | null;
+  /** Os dados foram atualizados por um Finora mais novo que este */
+  db_newer: boolean;
 };
 
 export type Me = { id: number; email: string; username: string | null; mascot: string };

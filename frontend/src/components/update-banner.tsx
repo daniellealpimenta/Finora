@@ -38,13 +38,19 @@ export function UpdateBanner() {
       <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5 sm:px-6">
         <Pila mood="celebrate" size={40} className="shrink-0" />
         <div className="grid min-w-0 flex-1 gap-0.5 text-sm">
-          <p className="font-semibold">Saiu a versão {latest} do Finora!</p>
+          <p className="font-semibold">
+            {update.db_newer
+              ? `Seus dados já são da versão ${latest} do Finora: atualize este programa`
+              : `Saiu a versão ${latest} do Finora!`}
+          </p>
           <p className="text-xs text-muted">
             {downloading
               ? mac
                 ? "Quando terminar de baixar: feche o Finora, abra o .dmg e arraste o Finora para Aplicativos (Substituir)."
                 : "Quando terminar de baixar: abra o instalador. Ele fecha o Finora e instala por cima."
-              : `Você está na ${update.current}. Seus dados e configurações continuam do jeito que estão.`}
+              : update.db_newer
+                ? `Você está na ${update.current}, e o Finora web (ou outra versão) já atualizou o banco. Algumas telas novas só funcionam depois de atualizar.`
+                : `Você está na ${update.current}. Seus dados e configurações continuam do jeito que estão.`}
             {update.notes_url && (
               <>
                 {" "}
